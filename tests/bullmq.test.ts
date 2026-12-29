@@ -1,8 +1,12 @@
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { after, before, describe, test } from 'node:test';
+import { after, before, describe, test, type TestOptions } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
+import { atLeastVersion } from '../src/connect.js';
 import { planRedrive, redrive } from '../src/index.js';
 import { run } from '../src/run.js';
 import { servers, type Server } from './servers.js';
@@ -11,7 +15,10 @@ for (const { name, start } of servers) {
   describe(name, () => {
     let server: Server;
     // One test that hangs must not hide the others.
-    const it = (what: string, check: () => Promise<void>) => void test(what, { timeout: 20_000 }, check);
+    const it = (what: string, options: TestOptions | (() => Promise<void>), check?: () => Promise<void>) =>
+      typeof options === 'function'
+        ? void test(what, { timeout: 20_000 }, options)
+        : void test(what, { timeout: 20_000, ...options }, check);
     const open: { close: () => Promise<void> }[] = [];
     let number = 0;
 
@@ -49,12 +56,14 @@ for (const { name, start } of servers) {
 
     const many = (n: number, opts?: object) => Array.from({ length: n }, () => ({ ...(opts && { opts }) }));
 
-    async function cli(...args: string[]): Promise<{ code: number; out: string; err: string }> {
+    const cli = (...args: string[]) => cliIn(server.cwd, ...args);
+
+    async function cliIn(cwd: string, ...args: string[]): Promise<{ code: number; out: string; err: string }> {
       let out = '';
       let err = '';
       const code = await run(args, {
         env: { REDIS_URL: server.url },
-        cwd: server.cwd,
+        cwd,
         out: (text) => (out += `${text}\n`),
         err: (text) => (err += `${text}\n`),
         signal: new AbortController().signal
@@ -96,7 +105,8 @@ for (const { name, start } of servers) {
       assert.equal(once.failedAgain.length, 1);
       assert.equal(runs[id!], 1);
       await redrive(queue, await planRedrive(queue), { resetAttempts: true });
-      assert.equal(runs[id!], 4);
+      // Older versions of BullMQ do not know this option.
+      assert.equal(runs[id!], atLeastVersion(server.version, 5, 66) ? 4 : 2);
     });
 
     it('a job that is removed when it completes counts as gone', async () => {
@@ -193,12 +203,49 @@ for (const { name, start } of servers) {
       assert.ok(existsSync(join(server.cwd, 'log.jsonl')));
     });
 
-    it('the command line does not change the version that is stored in the queue', async () => {
-      const { queue, queueName } = await failed(many(1), () => 'ok');
-      const version: string = await queue.getVersion();
-      assert.match(version, /^bullmq:[56]\./);
-      await cli('list', queueName);
-      assert.equal(await queue.getVersion(), version);
+    it('the command line: "list" and a dry run change nothing at all', async () => {
+      const { worker, queueName } = await failed(many(3, { attempts: 2 }));
+      await worker.close();
+      const before = await server.contents(queueName);
+      assert.ok(before.length > 3, `${before.length} entries`);
+      assert.equal((await cli('list', queueName)).code, 0);
+      writeFileSync(join(server.cwd, 'dry.mjs'), 'export default (data) => ({ ...data, to: "changed" });');
+      const dry = await cli('run', queueName, '--all', '--patch', 'dry.mjs', '--reset-attempts');
+      if (atLeastVersion(server.version, 5, 66)) {
+        assert.match(dry.out, /The patch changes 3 jobs/);
+        // The PostgreSQL of these tests has one session for all, so BullMQ cannot count the workers there.
+        if (server.url.startsWith('redis')) assert.match(dry.err, /no worker of this queue seems to be connected/);
+      } else {
+        assert.match(dry.err, /--reset-attempts needs BullMQ 5\.66/);
+      }
+      assert.deepEqual(await server.contents(queueName), before);
+    });
+
+    it('the command line refuses a queue of another major version', async () => {
+      const { queueName } = await failed(many(1));
+      const { code, err } = await cliIn(server.otherCwd, 'run', queueName, '--all', '--yes');
+      assert.equal(code, 1);
+      assert.match(err, /This queue was last used by BullMQ \d|PostgreSQL needs BullMQ 6/);
+    });
+
+    it('Ctrl+C stops the command line', { skip: process.platform === 'win32' && 'Windows has no signals' }, async () => {
+      let release = () => {};
+      const never = new Promise<void>((resolve) => (release = resolve));
+      const { queue, queueName } = await failed(many(3), () => never);
+      const file = fileURLToPath(new URL('../src/cli.js', import.meta.url));
+      const child = spawn(process.execPath, [file, 'run', queueName, '--all', '--yes', '--no-log'], {
+        cwd: server.cwd,
+        env: { ...process.env, REDIS_URL: server.url }
+      });
+      let out = '';
+      child.stdout.on('data', (text) => (out += text));
+      const ended = once(child, 'exit');
+      while ((await queue.getJobCountByTypes('active')) < 1) await sleep(50);
+      child.kill('SIGINT');
+      const [code] = await ended;
+      release();
+      assert.equal(code, 2);
+      assert.match(out, /1 not finished yet\nStopped by you\.\n2 jobs not touched\./);
     });
 
     it('the command line says that there is nothing to do', async () => {

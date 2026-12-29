@@ -98,6 +98,10 @@ export async function openQueue(options: {
 }): Promise<OpenQueue> {
   const target = parseUrl(options.url);
   const { bullmq, version } = loadBullmq(options.cwd);
+  // Older versions always write their settings in a queue that they open, also when it is only read.
+  if (!atLeastVersion(version, 5, 21)) {
+    throw new UserError(`BullMQ 5.21 or later is needed, but the BullMQ found here is ${version}.`);
+  }
   if (options.resetAttempts && !atLeastVersion(version, 5, 66)) {
     throw new UserError(`--reset-attempts needs BullMQ 5.66 or later, but the BullMQ found here is ${version}.`);
   }

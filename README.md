@@ -24,7 +24,8 @@ It works from the terminal and as a TypeScript library, and has no dependencies 
 
 ## In the terminal
 
-Run it in the folder of your project, so that it uses the BullMQ version of the project. Node.js 20 or later.
+Run it in the folder of your project, so that it uses the BullMQ version of the project. It needs BullMQ 5.21 or later and
+Node.js 20 or later.
 
 ```sh
 npm install --save-dev bullmq-redrive
