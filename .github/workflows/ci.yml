@@ -1,0 +1,84 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'push' }}
+
+jobs:
+  redis:
+    name: ${{ matrix.redis }} / Node ${{ matrix.node }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        redis: ['redis:7-alpine', 'redis:8-alpine', 'valkey/valkey:8-alpine']
+        node: [20, 24]
+    services:
+      redis:
+        image: ${{ matrix.redis }}
+        ports:
+          - 6379:6379
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+        env:
+          TEST_REDIS_URL: redis://127.0.0.1:6379
+
+  windows:
+    name: Windows / Node 22
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm test
+
+  package:
+    name: Package check
+    runs-on: ubuntu-latest
+    services:
+      redis:
+        image: redis:8-alpine
+        ports:
+          - 6379:6379
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Assert zero runtime dependencies
+        run: node -e "const d = Object.keys(require('./package.json').dependencies || {}); if (d.length) { console.error('Unexpected runtime dependencies:', d); process.exit(1); }"
+      - run: npm run build
+      - name: Install the packed tarball in a new project and use it
+        shell: bash
+        env:
+          REDIS_URL: redis://127.0.0.1:6379
+        run: |
+          set -euo pipefail
+          TARBALL="$PWD/$(npm pack --silent | tail -n 1)"
+          cd "$(mktemp -d)"
+          npm init -y >/dev/null
+          npm install --no-audit --no-fund "$TARBALL" bullmq@5
+          npx bullmq-redrive --version
+          npx bullmq-redrive list no-such-queue
+          node --input-type=module -e "import { planRedrive, redrive } from 'bullmq-redrive'; if (typeof planRedrive !== 'function' || typeof redrive !== 'function') process.exit(1); console.log('import ok');"

@@ -1,0 +1,9 @@
+node_modules/
+dist/
+dist-tests/
+coverage/
+*.log
+*.jsonl
+.DS_Store
+.env
+.env.*
