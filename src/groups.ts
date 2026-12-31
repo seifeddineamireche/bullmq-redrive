@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { isIPv6 } from 'node:net';
 import type { FailureGroup, RedriveJob } from './types.js';
 
 const NO_REASON = '(no error message)';
@@ -16,6 +17,9 @@ const REPLACEMENTS: [RegExp, string][] = [
   [/\b(?=[0-9a-f]*\d)(?=[0-9a-f]*[a-f])[0-9a-f]{12,}\b/gi, '<id>']
 ];
 
+/** What can be an IPv6 address, with its port. The digit keeps names of C++ such as `a::b`. */
+const IPV6 = /(?<![\p{L}\p{N}_:.])(?=[0-9a-f:.]*\d)[0-9a-f:.]*[0-9a-f:](?:%[\p{L}\p{N}_-]+(?::\d+)?)?(?![\p{L}\p{N}_:])/giu;
+
 /** A number after one of these words is part of the error itself: "status code 404" is not "status code 500". */
 const NUMBER = /(\b(?:(?:status|code|errno|http(?:\/\d(?:\.\d)?)?)\b[^\p{L}\p{N}]{0,3}|error ))?(?<![\p{L}\p{N}_])\d+(?:\.\d+)?(?![\p{L}\p{N}_])/giu;
 const NUMBER_WITH_UNIT = /(?<![\p{L}\p{N}_])\d+(?:\.\d+)?(?=(?:ms|s|kb|mb|gb|bytes?)\b)/giu;
@@ -24,9 +28,16 @@ export function reasonOf(job: { failedReason?: string | null | undefined }): str
   return typeof job.failedReason === 'string' && job.failedReason.trim() !== '' ? job.failedReason : NO_REASON;
 }
 
+function hideIPv6(text: string): string {
+  // Node.js writes the port right after the address, as in "::1:6379".
+  const isAddress = (part: string) => isIPv6(part) || isIPv6(part.replace(/:\d+$/, ''));
+  if (isAddress(text)) return '<ip>';
+  return text.endsWith(':') && isAddress(text.slice(0, -1)) ? '<ip>:' : text;
+}
+
 /** The first line of an error without the parts that differ from job to job. */
 export function normalizeError(reason: string): string {
-  let text = (reason.trim().split(/\r?\n/, 1)[0] ?? '').slice(0, MAX_READ).trim();
+  let text = (reason.trim().split(/\r?\n/, 1)[0] ?? '').slice(0, MAX_READ).trim().replace(IPV6, hideIPv6);
   for (const [pattern, replacement] of REPLACEMENTS) text = text.replace(pattern, replacement);
   text = text
     .replace(NUMBER_WITH_UNIT, '<n>')

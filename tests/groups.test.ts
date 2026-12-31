@@ -8,6 +8,8 @@ const same: [string, string, string][] = [
   ['object ids', 'No doc 507f1f77bcf86cd799439011', 'No doc 65a1b2c3d4e5f60718293a4b'],
   ['email addresses', 'Cannot reach smtp for ali@example.com', 'Cannot reach smtp for sara.b+x@mail.example.org'],
   ['addresses', 'connect ECONNREFUSED 10.0.0.1:5432', 'connect ECONNREFUSED 10.0.0.27:5433'],
+  ['IPv6 addresses', 'connect ECONNREFUSED ::1:6379', 'connect ECONNREFUSED 2607:f8b0:4006:80a::200e:6380'],
+  ['full IPv6 addresses', 'connect ETIMEDOUT 2001:db8:0:0:1:0:0:1:443', 'connect ETIMEDOUT 2001:db8:a:b:c:d:e:f:443'],
   ['dates', 'Token expired at 2026-12-29T10:00:00.123Z', 'Token expired at 2026-12-30T11:22:33Z'],
   ['times with a unit', 'timeout of 5000ms exceeded', 'timeout of 10000ms exceeded'],
   ['the lines after the first', 'Boom\n    at a.js:1', 'Boom\n    at b.js:2']
@@ -24,7 +26,9 @@ const different: [string, string][] = [
   ['Bad answer: HTTP/1.1 404', 'Bad answer: HTTP/1.1 502'],
   ['MySQL error 1062', 'MySQL error 1213'],
   ['E11000 duplicate key', 'E12000 duplicate key'],
-  ['P2002', 'P2025']
+  ['P2002', 'P2025'],
+  ['No member a::b', 'No member c::d'],
+  ['Device 0A:1B:2C:3D:4E:5F is offline', 'Device 0A:1B:2C:3D:4E:60 is offline']
 ];
 for (const [a, b] of different) {
   test(`"${a}" and "${b}" stay apart`, () => {
@@ -38,9 +42,18 @@ test('the text of a group can be read', () => {
   assert.equal(normalizeError('x'.repeat(500)).length, 200);
 });
 
+test('IPv6 addresses are found in every place where Node.js puts them', () => {
+  assert.equal(normalizeError('listen EADDRINUSE: address already in use :::3000'), 'listen EADDRINUSE: address already in use <ip>');
+  assert.equal(normalizeError('connect ENETUNREACH 2001:db8::8329:443 - Local (:::0)'), 'connect ENETUNREACH <ip> - Local (<ip>)');
+  assert.equal(normalizeError('connect EHOSTUNREACH fe80::1ff:fe23:4567:890a%eth0:25'), 'connect EHOSTUNREACH <ip>');
+  assert.equal(normalizeError('http://[2001:db8::1]:8080/ gave no answer'), 'http://[<ip>]:<n>/ gave no answer');
+  assert.equal(normalizeError('::ffff:10.0.0.7: closed by the peer ::1.'), '<ip>: closed by the peer <ip>.');
+  assert.equal(normalizeError('12:30:45 is not 1:2:3'), '<n>:<n>:<n> is not <n>:<n>:<n>');
+});
+
 test('a very long error without spaces takes no time', () => {
   const start = performance.now();
-  for (const text of ['a', '1', '.', '@', 'a1', 'a.', '1.', 'error ', 'code ']) normalizeError(text.repeat(20_000));
+  for (const text of ['a', '1', '.', '@', ':', 'a1', 'a.', '1.', '1:', '::1 ', 'error ', 'code ']) normalizeError(text.repeat(20_000));
   assert.ok(performance.now() - start < 1500, `${performance.now() - start} ms`);
 });
 

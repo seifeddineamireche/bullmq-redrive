@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Errors that differ only in an IPv6 address, such as `connect ECONNREFUSED ::1:6379`, are one group, as those with an IPv4
+  address already were. The ids of these groups change.
+
 ## 0.1.0
 
 First release.
