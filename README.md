@@ -112,17 +112,15 @@ With `--yes`, each job is written to `redrive-<queue>-<time>.jsonl` before it is
 stack trace, and then how it ended. **This file holds the data of your jobs**, so treat it like your database. `--log <file>`
 sets another name, and `--no-log` turns it off.
 
-If a patch was wrong, the log gives you the old data back:
+If a patch was wrong, `--restore` takes the failed jobs of a log and gives them the data that they had before that run:
 
-```js
-// undo.mjs
-import { readFileSync } from 'node:fs';
-
-const lines = readFileSync('redrive-emails-20261229-143538.jsonl', 'utf8').trim().split('\n').map((line) => JSON.parse(line));
-const old = new Map(lines.filter((line) => line.event === 'before').map(({ job }) => [job.id, job.data]));
-
-export default (data, job) => old.get(job.id) ?? data;
+```sh
+npx bullmq-redrive run emails --restore redrive-emails-20261229-143538.jsonl --patch better-fix.mjs
 ```
+
+With `--patch`, the patch gets that old data, so you can try a better one right away. Without it, the jobs run again as they
+were. This is a dry run first too. Jobs that completed in the meantime stay as they are, and so do jobs that only have the same
+id: the name and the time when the job was added must also be those of the log.
 
 ### Connection
 

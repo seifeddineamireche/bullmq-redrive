@@ -203,6 +203,52 @@ for (const { name, start } of servers) {
       assert.ok(existsSync(join(server.cwd, 'log.jsonl')));
     });
 
+    it('the command line: --restore goes back to the data before a wrong patch', async () => {
+      const done: string[] = [];
+      const { queue, queueName } = await failed(many(5), (job) => {
+        if (!job.data.to.includes('@')) throw new Error('No address');
+        done.push(job.data.to);
+      });
+      const data = async () => (await queue.getFailed()).map((job: any) => job.data.to).sort();
+      writeFileSync(join(server.cwd, 'wrong.mjs'), 'export default (data) => ({ to: "nobody" });');
+      writeFileSync(join(server.cwd, 'better.mjs'), 'export default (data) => { data.to = data.to.replace("x.io", "y.io"); return data; };');
+      const wrong = await cli('run', queueName, '--all', '--patch', 'wrong.mjs', '--yes', '--log', 'wrong.jsonl');
+      assert.equal(wrong.code, 2, wrong.err);
+      assert.deepEqual((await data()).filter((to: string) => to !== 'nobody').length, 2);
+      const back = ['run', queueName, '--restore', 'wrong.jsonl'];
+
+      const dry = await cli(...back);
+      assert.equal(dry.code, 0, dry.err);
+      assert.match(dry.out, /^5 failed jobs in "mail-.*, 3 chosen/);
+      assert.match(dry.out, /The log changes 3 jobs and leaves 0 as they are/);
+      assert.match(dry.out, /to: "nobody" -> "u\d@x\.io"/);
+      assert.doesNotMatch(dry.out, /The log holds/);
+      assert.match((await cli(...back, '--patch', 'better.mjs')).out, /The patch changes 3 jobs[^]*to: "nobody" -> "u\d@y\.io"/);
+      assert.equal(done.length, 0);
+
+      assert.equal((await cli(...back, '--limit', '1', '--yes', '--no-log')).code, 0);
+      assert.match(done.join(), /^u\d@x\.io$/);
+      const rest = await cli(...back, '--patch', 'better.mjs', '--yes', '--no-log');
+      assert.equal(rest.code, 0, rest.err);
+      assert.match(rest.out, /The log holds 3 jobs\. Those that are not chosen stay as they are\./);
+      assert.match(done.slice(1).sort().join(), /^u\d@y\.io,u\d@y\.io$/);
+      const left = await data();
+      assert.equal(left.length, 2);
+      assert.ok(left.every((to: string) => to.endsWith('@x.io')));
+    });
+
+    it('the command line: --restore takes no job of another queue', async () => {
+      const first = await failed(many(2), () => {
+        throw new Error('Still broken');
+      });
+      assert.equal((await cli('run', first.queueName, '--all', '--yes', '--log', 'first.jsonl')).code, 2);
+      const second = await failed(many(2));
+      const ids = async (queue: any) => (await queue.getFailed()).map((job: any) => job.id).sort();
+      if (server.url.startsWith('redis')) assert.deepEqual(await ids(second.queue), await ids(first.queue));
+      assert.match((await cli('run', second.queueName, '--restore', 'first.jsonl')).out, /, 0 chosen/);
+      assert.match((await cli('run', first.queueName, '--restore', 'first.jsonl')).out, /, 2 chosen/);
+    });
+
     it('the command line: "list" and a dry run change nothing at all', async () => {
       const { worker, queueName } = await failed(many(3, { attempts: 2 }));
       await worker.close();

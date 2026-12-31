@@ -7,7 +7,7 @@ import { messageOf, RedriveError } from './error.js';
 import { failedJobs, planRedrive } from './plan.js';
 import { groupFailures } from './groups.js';
 import { redrive } from './redrive.js';
-import type { FailureGroup, Patch, Plan, PlanOptions, RedriveOptions, RedriveResult } from './types.js';
+import type { FailureGroup, JobSnapshot, Patch, Plan, PlanOptions, RedriveOptions, RedriveResult } from './types.js';
 
 export interface Terminal {
   env: Record<string, string | undefined>;
@@ -36,6 +36,7 @@ Filters of "run" (a job must fit all of them)
 How "run" works
   --yes                 Really do it
   --patch <file>        A module whose default export changes the data of a job: (data, job) => newData
+  --restore <log>       Give the failed jobs of a log their old data back. --patch then changes that data
   --max-failures <n>    Stop when this many jobs failed again (default 3)
   --in-flight <n>       Jobs waiting or running at one time, at most (default 10). It starts with 1
   --rate <n>            At most this many jobs per second
@@ -65,6 +66,7 @@ const OPTIONS = {
   flows: { type: 'boolean' },
   yes: { type: 'boolean' },
   patch: { type: 'string' },
+  restore: { type: 'string' },
   'max-failures': { type: 'string' },
   'in-flight': { type: 'string' },
   rate: { type: 'string' },
@@ -149,12 +151,25 @@ async function command(args: string[], terminal: Terminal): Promise<number> {
     ...(values.since !== undefined && { since: moment(values.since, '--since') }),
     ...(values.until !== undefined && { until: moment(values.until, '--until') })
   };
-  if (Object.keys(select).length === 0 && !values.all) {
+  if (Object.keys(select).length === 0 && !values.all && values.restore === undefined) {
     throw new UserError('Which jobs? Use --group, --error, --name, --id, --since or --until, or --all for every job.');
   }
   if (values.limit !== undefined) select.limit = whole(values.limit, '--limit');
   if (values.flows) select.includeFlows = true;
   if (values.patch !== undefined) select.patch = await loadPatch(resolve(terminal.cwd, values.patch));
+  const old = values.restore === undefined ? undefined : readLog(resolve(terminal.cwd, values.restore));
+  if (old) {
+    const { patch } = select;
+    // Ids such as "1" exist in every queue, so the name and the time when the job was added must be the same too.
+    select.where = (job) => {
+      const before = old.get(job.id!);
+      return before !== undefined && before.name === job.name && before.timestamp === (job.timestamp ?? null);
+    };
+    select.patch = (_, job) => {
+      const data = structuredClone(old.get(job.id)!.data);
+      return patch ? patch(data, job) : data;
+    };
+  }
   if (values.log !== undefined && values['no-log']) throw new UserError('Use --log or --no-log, not both.');
   const options: RedriveOptions = {
     maxFailures: whole(values['max-failures'] ?? '3', '--max-failures'),
@@ -169,7 +184,10 @@ async function command(args: string[], terminal: Terminal): Promise<number> {
   try {
     const plan = await planRedrive(queue, select);
     const show = values.json ? () => {} : terminal.out;
-    show(plan.scanned === 0 ? nothing(name, values.prefix) : describePlan(plan));
+    show(plan.scanned === 0 ? nothing(name, values.prefix) : describePlan(plan, old && !values.patch ? 'log' : 'patch'));
+    if (old && plan.jobs.length < old.size) {
+      show(`\nThe log holds ${count(old.size, 'job')}. Those that are not chosen stay as they are.`);
+    }
     if (workers === 0 && plan.jobs.length > 0) {
       terminal.err('Warning: no worker of this queue seems to be connected, so the jobs would wait.');
     }
@@ -273,6 +291,31 @@ async function loadPatch(path: string): Promise<Patch> {
   return module.default as Patch;
 }
 
+/** The jobs of a log, as they were before that run. */
+function readLog(path: string): Map<string, JobSnapshot> {
+  let lines: string[];
+  try {
+    lines = readFileSync(path, 'utf8').split('\n');
+  } catch (error) {
+    throw new UserError(`Cannot read the log: ${messageOf(error)}`);
+  }
+  const jobs = new Map<string, JobSnapshot>();
+  for (const [i, line] of lines.entries()) {
+    if (line.trim() === '') continue;
+    let entry: { event?: string; job?: JobSnapshot } | null;
+    try {
+      entry = JSON.parse(line);
+    } catch {
+      // The end can be missing after a crash. That job was not touched yet: its line is written first.
+      if (i === lines.length - 1) break;
+      throw new UserError(`${path} is not a log of bullmq-redrive: line ${i + 1} is not JSON.`);
+    }
+    if (entry?.event === 'before' && entry.job) jobs.set(entry.job.id, entry.job);
+  }
+  if (jobs.size === 0) throw new UserError(`${path} holds no jobs. Is it a log of "bullmq-redrive run --yes"?`);
+  return jobs;
+}
+
 function logName(queue: string): string {
   const time = new Date().toISOString().replace(/[-:]/g, '').replace('T', '-').slice(0, 15);
   return `redrive-${queue.replace(/[^\p{L}\p{N}._-]/gu, '_')}-${time}.jsonl`;
@@ -298,7 +341,7 @@ function nothing(queue: string, prefix: string | undefined): string {
   return `No failed jobs in "${clean(queue)}".${hint}`;
 }
 
-function describePlan(plan: Plan): string {
+function describePlan(plan: Plan, by: 'patch' | 'log'): string {
   const lines = [
     `${count(plan.scanned, 'failed job')} in "${clean(plan.queue)}", ${number(plan.jobs.length)} chosen`,
     ''
@@ -309,7 +352,7 @@ function describePlan(plan: Plan): string {
   }
   if (plan.patch) {
     const { changed, unchanged, errors, previews } = plan.patch;
-    lines.push('', `The patch changes ${count(changed, 'job')} and leaves ${number(unchanged)} as they are.`);
+    lines.push('', `The ${by} changes ${count(changed, 'job')} and leaves ${number(unchanged)} as they are.`);
     for (const { id, changes } of previews) {
       lines.push(`  Job ${clean(id)}`);
       for (const change of changes.slice(0, 8)) {
@@ -320,7 +363,7 @@ function describePlan(plan: Plan): string {
       if (changes.length > 8) lines.push(`    and ${number(changes.length - 8)} more`);
     }
     if (errors.length > 0) {
-      lines.push('', `The patch fails for ${count(errors.length, 'job')}, which will be skipped:`);
+      lines.push('', `The ${by} fails for ${count(errors.length, 'job')}, which will be skipped:`);
       for (const { id, message } of errors.slice(0, 5)) lines.push(`  Job ${clean(id)}: ${clean(message)}`);
       if (errors.length > 5) lines.push(`  and ${number(errors.length - 5)} more`);
     }

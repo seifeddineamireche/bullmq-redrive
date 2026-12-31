@@ -37,7 +37,10 @@ const wrong: [string[], RegExp][] = [
   [['run', 'mail', '--all', '--timeout', '60'], /--timeout: "60" is not a time/],
   [['run', 'mail', '--all', '--in-flight', '0'], /--in-flight/],
   [['run', 'mail', '--all', '--log', 'a', '--no-log'], /not both/],
-  [['run', 'mail', '--all', '--patch', 'no-such-file.mjs'], /Cannot load the patch/]
+  [['run', 'mail', '--all', '--patch', 'no-such-file.mjs'], /Cannot load the patch/],
+  [['run', 'mail', '--restore', 'no-such-file.jsonl'], /Cannot read the log: ENOENT/],
+  [['run', 'mail', '--restore', 'README.md'], /is not a log of bullmq-redrive: line 1 is not JSON/],
+  [['list', 'mail', '--restore', 'log.jsonl'], /"list" has no option --restore/]
 ];
 for (const [args, message] of wrong) {
   test(`refuses: ${args.join(' ')}`, async () => {
