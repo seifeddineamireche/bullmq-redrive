@@ -29,7 +29,7 @@ export async function planRedrive(queue: RedriveQueue, options: PlanOptions = {}
 
   let scanned = 0;
   let flowJobs = 0;
-  const found: { job: PlannedJob; at: number; patch?: Tried }[] = [];
+  const found: Found[] = [];
   for await (const job of failedJobs(queue)) {
     scanned++;
     if (!matches(job)) continue;
@@ -43,10 +43,11 @@ export async function planRedrive(queue: RedriveQueue, options: PlanOptions = {}
       failedReason: reasonOf(job),
       finishedOn: job.finishedOn ?? null
     };
-    found.push({ job: planned, at: planned.finishedOn ?? 0, ...(options.patch && { patch: tryPatch(options.patch, job) }) });
+    const parentId = parentIdOf(job, queue.name);
+    found.push({ job: planned, parentId, at: planned.finishedOn ?? 0, ...(options.patch && { patch: tryPatch(options.patch, job) }) });
   }
 
-  const chosen = found.sort((a, b) => a.at - b.at).slice(0, limit);
+  const chosen = childrenFirst(found.sort((a, b) => a.at - b.at).slice(0, limit));
   const jobs = chosen.map((item) => item.job);
   const plan: Plan = { queue: queue.name, scanned, jobs, groups: groupFailures(jobs), flowJobs };
   if (options.patch) {
@@ -61,6 +62,38 @@ export async function planRedrive(queue: RedriveQueue, options: PlanOptions = {}
     }
   }
   return plan;
+}
+
+type Found = { job: PlannedJob; parentId: string | undefined; at: number; patch?: Tried };
+
+/**
+ * A parent that runs before its child fails again. It can come first in time: both can fail in the same millisecond, and a
+ * child that someone retried failed after its parent.
+ */
+function childrenFirst(found: Found[]): Found[] {
+  const children = new Map<string, Found[]>();
+  for (const item of found) {
+    if (item.parentId === undefined) continue;
+    const siblings = children.get(item.parentId);
+    if (siblings) siblings.push(item);
+    else children.set(item.parentId, [item]);
+  }
+  if (children.size === 0) return found;
+  const ordered = new Set<Found>();
+  const visit = (item: Found, above: Set<Found>): void => {
+    if (ordered.has(item) || above.has(item)) return;
+    above.add(item);
+    for (const child of children.get(item.job.id) ?? []) visit(child, above);
+    ordered.add(item);
+  };
+  for (const item of found) visit(item, new Set());
+  return [...ordered];
+}
+
+/** The id of the parent, when it is in the same queue. A parent key looks like `bull:emails:12`. */
+function parentIdOf(job: RedriveJob, queue: string): string | undefined {
+  const at = job.parentKey?.indexOf(`:${queue}:`) ?? -1;
+  return at === -1 ? undefined : job.parentKey!.slice(at + queue.length + 2);
 }
 
 type Tried = { changes: ReturnType<typeof diff>; error?: string };

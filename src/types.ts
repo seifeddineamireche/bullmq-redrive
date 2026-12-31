@@ -83,7 +83,7 @@ export interface Plan {
   queue: string;
   /** Failed jobs that were read. */
   scanned: number;
-  /** In the order in which they run: the job that failed first comes first. */
+  /** In the order in which they run: the job that failed first comes first, and a child comes before its parent. */
   jobs: PlannedJob[];
   groups: FailureGroup[];
   /** Jobs that fit the filters, but were left out because they are part of a flow. */

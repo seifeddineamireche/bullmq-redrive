@@ -180,8 +180,8 @@ described in [types.ts](src/types.ts).
 
 Jobs of a [flow](https://docs.bullmq.io/guide/flows) are left out by default: children, and parents that failed because of a
 child. A parent that runs again before its children have completed runs without their results, and can run once more when
-they complete. If you add `--flows`, choose all the jobs of the flow and use `--in-flight 1`, so that they run in the order in
-which they failed: children first.
+they complete. If you add `--flows`, choose all the jobs of the flow and use `--in-flight 1`, so that children run before their
+parent.
 
 ## Tests
 

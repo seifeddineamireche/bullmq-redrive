@@ -6,6 +6,8 @@
   address already were. The ids of these groups change.
 - `run --restore <log>` gives the failed jobs of a log the data that they had before that run, for when a patch was wrong.
   Together with `--patch`, a better patch gets that old data.
+- With `--flows`, a child always runs before its parent. When both had failed in the same millisecond, the parent could run
+  first, and fail again.
 
 ## 0.1.0
 

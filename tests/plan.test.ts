@@ -54,6 +54,17 @@ test('reads queues of many pages, each job once', async () => {
   assert.equal(new Set(await ids(queue)).size, 1203);
 });
 
+test('a child runs before its parent, whichever failed first', async () => {
+  const queue = new FakeQueue();
+  queue.add('9', 'child bull:mail:5 failed', { finishedOn: 1000 });
+  queue.add('other', 'Boom', { finishedOn: 1000 });
+  queue.add('5', 'child bull:mail:7 failed', { finishedOn: 1000, parentKey: 'bull:mail:9' });
+  queue.add('6', 'Boom', { finishedOn: 3000, parentKey: 'bull:mail:9' });
+  queue.add('7', 'Boom', { finishedOn: 2000, parentKey: 'bull:mail:5' });
+  queue.add('8', 'Boom', { finishedOn: 4000, parentKey: 'bull:other:9' });
+  assert.deepEqual(await ids(queue, { includeFlows: true }), ['7', '5', '6', '9', 'other', '8']);
+});
+
 test('jobs of flows are left out, unless they are wanted', async () => {
   const queue = example();
   queue.add('child', 'Boom', { parentKey: 'bull:other:1' });
